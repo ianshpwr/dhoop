@@ -192,7 +192,7 @@ _COLD = ["thand", "thandi", "ठंड", "ठण्ड", "kaanp", "कांप"
 _BEDDING = ["ek kambal", "kambal nahi", "kambal kam", "कंबल नहीं", "एक कंबल", "no blanket", "one blanket"]
 _NOT_EATEN = ["khana nahi", "nahi khaya", "khaya nahi", "खाना नहीं", "नहीं खाया", "not eaten", "didn't eat"]
 _LONELY = ["akela", "akeli", "अकेला", "अकेली", "lonely", "alone"]
-_FALL = ["gir ", "gira", "giri", "गिर", "fall", "fell", "chot", "चोट"]
+_FALL = ["chot", "चोट", "injur"]  # injuries; falls are matched by risk.has_fall
 
 
 def _any(text, words):
@@ -206,9 +206,9 @@ def mock_assess(transcript):
     sigs = []
     if risk_mod.has_combustion_and_closed(text):
         sigs.append("closed_room_combustion")
-    if risk_mod.has_symptoms(text):
+    if risk_mod.has_co_symptoms(text):
         sigs.append("co_symptoms")
-    if _any(text, _FALL) and "co_symptoms" not in sigs:
+    if risk_mod.has_fall(text) or _any(text, _FALL):
         sigs.append("fall_or_injury")
     if _any(text, _BEDDING):
         sigs.append("insufficient_bedding")
@@ -218,11 +218,21 @@ def mock_assess(transcript):
         sigs.append("not_eaten")
     if _any(text, _LONELY):
         sigs.append("loneliness")
-    if "closed_room_combustion" in sigs or "co_symptoms" in sigs:
+    if "closed_room_combustion" in sigs or "co_symptoms" in sigs or risk_mod.has_fall(text):
+        parts = []
+        if "closed_room_combustion" in sigs:
+            parts.append("a combustion source (angithi/heater) with a closed room"
+                         if not risk_mod.ventilation_open(text)
+                         else "a heater or angithi running overnight")
+        if "co_symptoms" in sigs:
+            parts.append("possible carbon-monoxide or emergency symptoms")
+        if "fall_or_injury" in sigs:
+            parts.append("a fall or injury")
         return {
             "risk": "red", "signals": sigs,
-            "reason_en": "Possible combustion source in a closed room or emergency symptoms mentioned.",
-            "reply_hi": risk_mod.SAFETY_ACTION_HI,
+            "reason_en": "Mentioned: " + ", ".join(parts) + ".",
+            "reply_hi": risk_mod.SAFETY_ACTION_HI if sigs != ["fall_or_injury"]
+            else "आप संभलकर आराम से बैठिए और किसी अपने को पास बुला लीजिए।",
         }
     if sigs:
         return {

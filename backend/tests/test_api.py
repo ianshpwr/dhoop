@@ -251,3 +251,26 @@ def test_seed_values():
     assert e["city"] == "Lucknow" and e["phone"] == "+910000000001" and e["thresholdC"] == 8
     assert store.get_elder("dadaji")["city"] == "Amritsar"
     assert store.get_family("sharma")["email"] == "monkeydturture@gmail.com"
+
+
+def test_fall_not_called_co(monkeypatch):
+    at(monkeypatch, NIGHT)
+    s, b, _ = checkin("main bathroom mein gir gayi thi")
+    assert b["risk"] == "red" and b["signals"] == ["fall_or_injury"]
+    assert "112" in b["replyHi"] and "अंगीठी" not in b["replyHi"]
+    msg = alerts.OUTBOX[0]["message"] + b["reasonEn"]
+    assert "carbon" not in msg.lower() and "fall" in b["reasonEn"].lower()
+
+
+def test_open_window_reason_not_closed_room(monkeypatch):
+    from lib import ai
+    at(monkeypatch, NIGHT)
+    monkeypatch.setattr(ai, "assess", lambda *a, **k: {
+        "risk": "amber", "signals": [], "reason_en": "Heater in a closed room.", "reply_hi": "ठीक है।", "model": "m"})
+    s, b, _ = checkin("angithi jali hai, khidki khuli hai")
+    assert b["risk"] == "red" and "closed" not in b["reasonEn"].lower()
+    assert "ventilation open" in b["reasonEn"]
+    # an explicit "band" keeps the closed-room wording
+    s, b, _ = checkin("angithi jali hai, khidki band hai")
+    assert "angithi/heater was mentioned together with a closed room" in b["reasonEn"].lower() or \
+        "closed room" in b["reasonEn"].lower()

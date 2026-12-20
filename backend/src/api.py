@@ -19,7 +19,9 @@ NOON_HOUR = 12
 REASON_FLOOR = {
     "closed_room_combustion": "A coal angithi/heater was mentioned together with a closed room (safety rule).",
     "co_symptoms": "Possible carbon-monoxide or emergency symptoms were mentioned (safety rule).",
+    "fall_or_injury": "A fall or injury was mentioned (safety rule).",
 }
+REASON_VENTILATED = "Heater or angithi running overnight; keep ventilation open (safety rule)."
 
 
 class HttpError(Exception):
@@ -165,9 +167,15 @@ def post_checkin(event, now=None):
     model = out.pop("model")
     final, signals = risk.apply_floor(transcript, out["risk"], out["signals"])
     reason = out["reason_en"]
+    window_open = "closed_room_combustion" in signals and risk.ventilation_open(transcript)
     if final != out["risk"]:  # the safety floor overrode the model: say why, first
-        why = " ".join(REASON_FLOOR[s] for s in signals if s in REASON_FLOOR and s not in out["signals"])
+        why = " ".join(
+            REASON_VENTILATED if (s == "closed_room_combustion" and window_open) else REASON_FLOOR[s]
+            for s in signals if s in REASON_FLOOR and s not in out["signals"])
         reason = (why + " " + reason).strip()
+    if window_open and "closed" in reason.lower():  # never say "closed room" for an open window
+        reason = " ".join(REASON_VENTILATED if k == "closed_room_combustion" else REASON_FLOOR[k]
+                          for k in signals if k in REASON_FLOOR)
     reply = risk.ensure_safety_reply(final, out["reply_hi"], transcript, signals)
 
     audio = voice.synthesize(reply)

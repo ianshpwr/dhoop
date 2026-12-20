@@ -19,22 +19,39 @@ COMBUSTION = [
 CLOSED = [
     "band", "bandh", "closed", "khidki", "window", "raat bhar", "raatbhar", "night long",
     "overnight", "so", "sleep", "sota", "soya", "soye", "sote", "sone", "soti", "soun",
+    "soyi", "soi", "sona", "soke", "sokar", "sojati", "sojata", "sojaungi", "sojaunga", "soungi",
+    "so jaungi", "so jati", "so rahi", "leti", "lete", "let jaungi",
     "बंद", "खिड़की", "रात भर", "रातभर", "सो", "सोती", "सोता", "सोते", "सोने", "सोऊं", "सोऊँ",
+    "सोई", "सोयी", "सोया", "सोना", "सोकर", "सो रही", "सो जाती", "सो जाऊंगी", "सो जाऊँगी",
+    "सोऊंगी", "सोऊँगी", "लेटी", "लेटे", "लेटकर",
 ]
-SYMPTOMS = [
+# True CO-poisoning / emergency symptoms -> signal co_symptoms
+CO_SYMPTOMS = [
     "chakkar", "sir dard", "sar dard", "sirdard", "sardard", "ulti", "saans", "sans",
-    "seene", "seena", "gir", "gira", "giri", "girna", "girne",
+    "seene", "seena",
     "dizzy", "dizziness", "headache", "vomit", "nausea", "breathless", "chest pain",
     "चक्कर", "सिर दर्द", "सिरदर्द", "सर दर्द", "सरदर्द", "उल्टी", "सांस", "साँस", "सीने", "सीना",
-    "गिर", "गिरा", "गिरी", "गिरना", "गिर गई", "गिर गया",
 ]
-EXACT = {"so", "sans", "gir", "gira", "giri", "ulti", "coal", "सो", "गिर", "गिरा", "गिरी"}
+# A fall -> signal fall_or_injury (still red, still gets the 112 line)
+FALLS = [
+    "gir", "gira", "giri", "girna", "girne", "girgayi", "girgaya", "girgai", "gir gayi", "gir gaya", "gir gai",
+    "fell", "fallen", "fall down",
+    "गिर", "गिरा", "गिरी", "गिरना", "गिरने", "गिर गई", "गिर गयी", "गिर गया",
+]
+EXACT = {"so", "sans", "gir", "gira", "giri", "ulti", "coal", "soi", "soyi", "sona", "sone", "soke",
+         "sokar", "leti", "lete", "fell",
+         "सो", "गिर", "गिरा", "गिरी", "सोई", "सोयी", "सोया", "सोना", "सोकर", "लेटी", "लेटे", "लेटकर"}
+# window words that say the window/door is open (used only to word the reason)
+OPEN_WORDS = ["khuli", "khula", "khule", "khuli hai", "open", "opened", "खुली", "खुला", "खुले"]
+HARD_CLOSED = ["band", "bandh", "closed", "बंद"]
 
 SAFETY_ACTION_HI = (
     "कृपया सोने से पहले अंगीठी या हीटर बुझा दें या कमरे से बाहर रख दें, "
     "और खिड़की या दरवाज़ा थोड़ा खोल दें।"
 )
 SAFETY_112_HI = "अगर चक्कर आए या सिर में दर्द हो, तो तुरंत खुली हवा में जाएँ और 112 पर कॉल करें।"
+
+SAFETY_112_FALL_HI = "गिरने के बाद चोट, दर्द या चक्कर हो तो तुरंत 112 पर कॉल करें।"
 
 _ACTION_MARKERS = ["खिड़की", "दरवाज़ा", "दरवाजा", "बुझा", "बाहर", "khidki", "window", "bujha"]
 
@@ -63,8 +80,23 @@ def has_combustion_and_closed(text):
     return _has_any(p, COMBUSTION) and _has_any(p, CLOSED)
 
 
+def has_co_symptoms(text):
+    return _has_any(_norm(text), CO_SYMPTOMS)
+
+
+def has_fall(text):
+    return _has_any(_norm(text), FALLS)
+
+
 def has_symptoms(text):
-    return _has_any(_norm(text), SYMPTOMS)
+    """Any emergency (CO symptom or fall): red, and the reply must carry 112."""
+    return has_co_symptoms(text) or has_fall(text)
+
+
+def ventilation_open(text):
+    """Transcript says the window/door is open and never says it is closed."""
+    p = _norm(text)
+    return _has_any(p, OPEN_WORDS) and not _has_any(p, HARD_CLOSED)
 
 
 def max_risk(a, b):
@@ -81,10 +113,14 @@ def apply_floor(transcript, risk, signals=None):
         out = max_risk(out, "red")
         if "closed_room_combustion" not in signals:
             signals.append("closed_room_combustion")
-    if has_symptoms(transcript):
+    if has_co_symptoms(transcript):
         out = max_risk(out, "red")
         if "co_symptoms" not in signals:
             signals.append("co_symptoms")
+    if has_fall(transcript):
+        out = max_risk(out, "red")
+        if "fall_or_injury" not in signals:
+            signals.append("fall_or_injury")
     return out, signals
 
 
@@ -94,9 +130,13 @@ def ensure_safety_reply(risk, reply_hi, transcript, signals=None):
     reply = (reply_hi or "").strip()
     if risk != "red":
         return reply
-    if not any(m in reply.lower() for m in _ACTION_MARKERS):
+    signals = signals or []
+    co = has_co_symptoms(transcript) or "co_symptoms" in signals
+    fall = has_fall(transcript) or "fall_or_injury" in signals
+    combustion = "closed_room_combustion" in signals or has_combustion_and_closed(transcript)
+    fall_only = fall and not co and not combustion
+    if not fall_only and not any(m in reply.lower() for m in _ACTION_MARKERS):
         reply = (SAFETY_ACTION_HI + " " + reply).strip()  # action goes first
-    symptoms = has_symptoms(transcript) or "co_symptoms" in (signals or [])
-    if symptoms and "112" not in reply:
-        reply = (reply + " " + SAFETY_112_HI).strip()
+    if (co or fall) and "112" not in reply:
+        reply = (reply + " " + (SAFETY_112_HI if co else SAFETY_112_FALL_HI)).strip()
     return reply

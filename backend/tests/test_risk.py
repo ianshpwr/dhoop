@@ -21,13 +21,55 @@ def test_combustion_closed_is_red(text):
     "सिर दर्द हो रहा है",
     "SAANS phool rahi hai",
     "seene mein dard",
-    "मैं गिर गई थी",
-    "gir gayi aaj subah",
     "उल्टी जैसा लग रहा है",
+    "I feel dizzy and have a headache",
 ])
 def test_symptoms_red(text):
     r, s = risk.apply_floor(text, "green")
-    assert r == "red" and "co_symptoms" in s
+    assert r == "red" and "co_symptoms" in s and "fall_or_injury" not in s
+
+
+@pytest.mark.parametrize("text", ["मैं गिर गई थी", "gir gayi aaj subah", "gir gaya tha", "I fell in the bathroom"])
+def test_fall_is_fall_not_co(text):
+    r, s = risk.apply_floor(text, "green")
+    assert r == "red" and s == ["fall_or_injury"]
+    reply = risk.ensure_safety_reply(r, "आप ठीक रहें।", text, s)
+    assert "112" in reply and "अंगीठी" not in reply
+
+
+@pytest.mark.parametrize("text", [
+    "angithi jala ke soyi hoon",
+    "angithi jala ke soi hoon",
+    "angithi jalakar sona hai",
+    "heater chalakar sojati hoon",
+    "angithi jala ke sojaungi",
+    "sigri jala ke so jaungi",
+    "brazier lekar leti hoon",
+    "angithi ke paas soke uthungi",
+    "अंगीठी जलाकर सोयी हूँ",
+    "अंगीठी जलाकर सोई हूँ",
+    "अंगीठी जलाकर सोना है",
+    "अंगीठी जलाकर सोकर उठी",
+    "हीटर चलाकर लेटी हूँ",
+    "अंगीठी जलाकर सो रही हूँ",
+    "अंगीठी जलाकर सो जाऊंगी",
+])
+def test_sleep_forms_with_combustion_red(text):
+    r, s = risk.apply_floor(text, "green")
+    assert r == "red" and "closed_room_combustion" in s, text
+
+
+@pytest.mark.parametrize("text", ["heater is nice, girl and sofa", "soil hai, sona mehnga hai", "coal ka daam"])
+def test_sleep_forms_no_substring_match(text):
+    # "sona" alone (gold) without a combustion word, "soil"/"sofa"/"girl" never trigger
+    assert risk.apply_floor(text, "green")[0] == "green"
+
+
+def test_ventilation_open_detection():
+    assert risk.ventilation_open("angithi jali hai, khidki khuli hai")
+    assert risk.ventilation_open("heater on, window open")
+    assert not risk.ventilation_open("khidki khuli hai par darwaza band hai")
+    assert not risk.ventilation_open("khidki band hai")
 
 
 @pytest.mark.parametrize("text", [
