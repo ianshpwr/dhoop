@@ -474,6 +474,10 @@ def run_e2e(args):
         j = safe_json(raw)
         e.check("dadaji green/amber, not red", st == 200 and j.get("risk") in ("green", "amber"), "%s %s" % (st, raw[:150]))
 
+        # family `last` only counts inside the current cold-night window: start one first
+        e.call("POST", "/demo/trigger", {"job": "coldNight", "forceCold": True})
+        e.call("POST", "/checkin", {"elderId": "nani", "kind": "night",
+                                    "transcript": "Haan beta, angithi jala ke so rahi hoon, khidki band hai"})
         print("GET /family/sharma")
         st, _, raw, _ = e.call("GET", "/family/sharma")
         j = safe_json(raw)

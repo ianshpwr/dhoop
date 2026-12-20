@@ -15,13 +15,17 @@ COMBUSTION = [
     "angithi", "angeethi", "angiti", "sigri", "sigdi", "koyla", "koyle", "brazier",
     "heater", "blower", "charcoal", "coal",
     "अंगीठी", "अँगीठी", "अंगिठी", "सिगड़ी", "कोयला", "कोयले", "हीटर", "ब्लोअर", "ब्लोवर",
+    "सिगरी", "chulha", "chulah", "चूल्हा", "चूल्हे", "alav", "अलाव", "kangri", "kangdi", "कांगड़ी", "कांगरी",
 ]
+# smoke counts like a combustion source when the room is closed / the elder is asleep
+SMOKE = ["dhuan", "dhuaan", "dhuwan", "dhunwa", "smoke", "धुआं", "धुआँ", "धुंआ", "धुँआ", "धुवां"]
 CLOSED = [
     "band", "bandh", "closed", "khidki", "window", "raat bhar", "raatbhar", "night long",
     "overnight", "so", "sleep", "sota", "soya", "soye", "sote", "sone", "soti", "soun",
     "soyi", "soi", "sona", "soke", "sokar", "sojati", "sojata", "sojaungi", "sojaunga", "soungi",
     "so jaungi", "so jati", "so rahi", "leti", "lete", "let jaungi",
-    "बंद", "खिड़की", "रात भर", "रातभर", "सो", "सोती", "सोता", "सोते", "सोने", "सोऊं", "सोऊँ",
+    "बंद", "बन्द", "बंध", "darwaza band", "दरवाज़ा बंद", "दरवाजा बंद", "दरवाज़ा बन्द",
+    "खिड़की", "रात भर", "रातभर", "सो", "सोती", "सोता", "सोते", "सोने", "सोऊं", "सोऊँ",
     "सोई", "सोयी", "सोया", "सोना", "सोकर", "सो रही", "सो जाती", "सो जाऊंगी", "सो जाऊँगी",
     "सोऊंगी", "सोऊँगी", "लेटी", "लेटे", "लेटकर",
 ]
@@ -30,7 +34,9 @@ CO_SYMPTOMS = [
     "chakkar", "sir dard", "sar dard", "sirdard", "sardard", "ulti", "saans", "sans",
     "seene", "seena",
     "dizzy", "dizziness", "headache", "vomit", "nausea", "breathless", "chest pain",
+    "ghutan", "dam ghut", "suffocat", "behosh", "unconscious",
     "चक्कर", "सिर दर्द", "सिरदर्द", "सर दर्द", "सरदर्द", "उल्टी", "सांस", "साँस", "सीने", "सीना",
+    "घुटन", "दम घुट", "बेहोश",
 ]
 # A fall -> signal fall_or_injury (still red, still gets the 112 line)
 FALLS = [
@@ -43,17 +49,24 @@ EXACT = {"so", "sans", "gir", "gira", "giri", "ulti", "coal", "soi", "soyi", "so
          "सो", "गिर", "गिरा", "गिरी", "सोई", "सोयी", "सोया", "सोना", "सोकर", "लेटी", "लेटे", "लेटकर"}
 # window words that say the window/door is open (used only to word the reason)
 OPEN_WORDS = ["khuli", "khula", "khule", "khuli hai", "open", "opened", "खुली", "खुला", "खुले"]
-HARD_CLOSED = ["band", "bandh", "closed", "बंद"]
+HARD_CLOSED = ["band", "bandh", "closed", "बंद", "बन्द"]
 
 SAFETY_ACTION_HI = (
-    "कृपया सोने से पहले अंगीठी या हीटर बुझा दें या कमरे से बाहर रख दें, "
-    "और खिड़की या दरवाज़ा थोड़ा खोल दें।"
+    "सोने से पहले अंगीठी या हीटर को बुझाकर कमरे से बाहर रख दें, "
+    "और ताज़ी हवा के लिए खिड़की या दरवाज़ा ज़रा-सा खोले रखें।"
 )
 SAFETY_112_HI = "अगर चक्कर आए या सिर में दर्द हो, तो तुरंत खुली हवा में जाएँ और 112 पर कॉल करें।"
 
 SAFETY_112_FALL_HI = "गिरने के बाद चोट, दर्द या चक्कर हो तो तुरंत 112 पर कॉल करें।"
 
-_ACTION_MARKERS = ["खिड़की", "दरवाज़ा", "दरवाजा", "बुझा", "बाहर", "khidki", "window", "bujha"]
+# A reply "has the action" only with an action verb AND the heat source named together.
+_ACTION_OBJECTS = ["अंगीठी", "हीटर", "सिगड़ी", "ब्लोअर", "angithi", "heater", "sigri", "blower"]
+_ACTION_VERBS = ["बुझा", "बाहर रख", "खोल", "bujha", "bahar rakh", "khol"]
+
+
+def _reply_has_action(reply):
+    r = unicodedata.normalize("NFC", reply).lower()
+    return any(o in r for o in _ACTION_OBJECTS) and any(v in r for v in _ACTION_VERBS)
 
 
 def _norm(text):
@@ -77,7 +90,7 @@ def _has_any(padded, terms):
 
 def has_combustion_and_closed(text):
     p = _norm(text)
-    return _has_any(p, COMBUSTION) and _has_any(p, CLOSED)
+    return (_has_any(p, COMBUSTION) or _has_any(p, SMOKE)) and _has_any(p, CLOSED)
 
 
 def has_co_symptoms(text):
@@ -135,7 +148,7 @@ def ensure_safety_reply(risk, reply_hi, transcript, signals=None):
     fall = has_fall(transcript) or "fall_or_injury" in signals
     combustion = "closed_room_combustion" in signals or has_combustion_and_closed(transcript)
     fall_only = fall and not co and not combustion
-    if not fall_only and not any(m in reply.lower() for m in _ACTION_MARKERS):
+    if not fall_only and not _reply_has_action(reply):
         reply = (SAFETY_ACTION_HI + " " + reply).strip()  # action goes first
     if (co or fall) and "112" not in reply:
         reply = (reply + " " + (SAFETY_112_HI if co else SAFETY_112_FALL_HI)).strip()

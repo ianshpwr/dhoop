@@ -15,6 +15,11 @@ Parameters:
     Type: String
     Default: google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free
     Description: Comma-separated fallback OpenRouter models, tried in order
+  DemoToken:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Optional. If set, POST /demo/trigger needs header X-Demo-Token with this value. Empty = open.
   AlertEmail:
     Type: String
     Default: monkeydturture@gmail.com
@@ -34,6 +39,7 @@ Globals:
         OPENROUTER_API_KEY: !Ref OpenRouterApiKey
         MODEL_ID: !Ref ModelId
         MODEL_FALLBACKS: !Ref ModelFallbacks
+        DEMO_TOKEN: !Ref DemoToken
 
 Resources:
   Table:
@@ -93,7 +99,7 @@ Resources:
         Cors:
           AllowOrigins: ['*']
           AllowMethods: [GET, POST]
-          AllowHeaders: [content-type]
+          AllowHeaders: [content-type, x-demo-token]
           MaxAge: 86400
       Policies:
         - Version: '2012-10-17'

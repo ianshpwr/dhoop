@@ -197,3 +197,12 @@ def latest_checkin(elder_id):
 
 def list_checkins(elder_id):
     return _query("ELDER#" + elder_id, "CHECKIN#")
+
+
+def get_alert_marker(elder_id):
+    """When the last RED alert was sent for this elder ({'at': iso}) or None."""
+    return _get("ELDER#" + elder_id, "ALERT#RED")
+
+
+def put_alert_marker(elder_id, at_iso):
+    _put("ELDER#" + elder_id, "ALERT#RED", {"at": at_iso})

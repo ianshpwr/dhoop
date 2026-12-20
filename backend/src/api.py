@@ -4,9 +4,12 @@ CORS is NOT handled here: it lives only in the Function URL config (template.yam
 Adding headers in code would duplicate them and break browsers.
 """
 import base64
+import datetime as dt
+import hmac
 import json
 import os
 import re
+import time
 import uuid
 
 import jobs
@@ -15,6 +18,15 @@ from lib import ai, alerts, clock, risk, store, voice, weather
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 MAX_TRANSCRIPT = 2000
 NOON_HOUR = 12
+# /checkin time budget (Lambda timeout is 90 s): Transcribe <= 40 s, LLM <= 30 s and
+# never more than (remaining - 10 s), leaving room for Polly, DynamoDB and SNS.
+TOTAL_BUDGET_S = 80
+TRANSCRIBE_MAX_S = 40
+LLM_MAX_S = 30
+LLM_RESERVE_S = 10
+POLLY_MIN_S = 4
+ALERT_THROTTLE_S = 600
+CLOCK = time.monotonic  # tests replace this
 
 REASON_FLOOR = {
     "closed_room_combustion": "A coal angithi/heater was mentioned together with a closed room (safety rule).",
@@ -123,39 +135,60 @@ def post_upload_url(event):
     return 200, {"url": url, "key": key}
 
 
-def _resolve_transcript(body, elder_id):
+def _resolve_transcript(body, elder_id, deadline):
+    """Return (transcript, source). source: transcribe | browser | text.
+
+    PRD F3: with an audioKey (and not in local mode) Transcribe runs first; the browser
+    transcript is used only if Transcribe fails or returns nothing."""
     t = body.get("transcript")
-    if t is not None:
-        if not isinstance(t, str):
-            raise HttpError(400, "transcript must be a string", "bad_transcript")
-        t = t.strip()
-        if t:
-            return t[:MAX_TRANSCRIPT]
+    if t is not None and not isinstance(t, str):
+        raise HttpError(400, "transcript must be a string", "bad_transcript")
+    t = (t or "").strip()[:MAX_TRANSCRIPT]
     key = body.get("audioKey")
     if not key:
-        raise HttpError(400, "send a transcript or an audioKey", "missing_input")
+        if not t:
+            raise HttpError(400, "send a transcript or an audioKey", "missing_input")
+        return t, "text"
     if not isinstance(key, str) or not key.startswith("audio/%s/" % elder_id) or ".." in key:
         raise HttpError(400, "invalid audioKey", "bad_audio_key")
+    err = None
     try:
-        text = voice.transcribe(os.environ.get("BUCKET_NAME", ""), key, body.get("contentType"))
+        budget = max(1.0, min(TRANSCRIBE_MAX_S, deadline - CLOCK() - LLM_RESERVE_S - POLLY_MIN_S))
+        text = voice.transcribe(os.environ.get("BUCKET_NAME", ""), key, body.get("contentType"), budget_s=budget)
     except voice.TranscribeError as ex:
-        raise HttpError(502, "Speech-to-text failed (%s). Please send a transcript instead." % ex,
+        text, err = None, ex
+    if text and text.strip():
+        return text.strip()[:MAX_TRANSCRIPT], "transcribe"
+    if t:
+        return t, "browser"
+    if err is not None:
+        raise HttpError(502, "Speech-to-text failed (%s). Please send a transcript instead." % err,
                         "transcription_failed")
-    if not text:
-        raise HttpError(400, "no transcript available; send a transcript (audio transcription is "
-                        "disabled in local mode)", "transcript_required")
-    return text[:MAX_TRANSCRIPT]
+    raise HttpError(400, "no transcript available; send a transcript (audio transcription is "
+                    "disabled in local mode)", "transcript_required")
 
 
-def post_checkin(event, now=None):
+def _recently_alerted(elder_id, now):
+    m = store.get_alert_marker(elder_id)
+    if not m:
+        return False
+    try:
+        last = dt.datetime.fromisoformat(m["at"])
+    except (KeyError, ValueError):
+        return False
+    return (now - last).total_seconds() < ALERT_THROTTLE_S
+
+
+def post_checkin(event, now=None, deadline=None):
     now = now or clock.now_ist()
+    deadline = deadline if deadline is not None else CLOCK() + TOTAL_BUDGET_S
     body = _json_body(event)
     elder_id = body.get("elderId")
     e = _elder_or_404(elder_id)
     kind = body.get("kind", "night")
     if kind not in ("night", "morning"):
         raise HttpError(400, "kind must be 'night' or 'morning'", "bad_kind")
-    transcript = _resolve_transcript(body, elder_id)
+    transcript, source = _resolve_transcript(body, elder_id, deadline)
 
     temp = _num(body.get("tempC"))
     if temp is None:
@@ -163,7 +196,8 @@ def post_checkin(event, now=None):
             store.get_coldnight(elder_id, clock.yesterday_str(now))
         temp = rec.get("minTempC") if rec else None
 
-    out = ai.assess(transcript, kind, e.get("city", ""), temp)
+    llm_budget = max(3.0, min(LLM_MAX_S, deadline - CLOCK() - LLM_RESERVE_S))
+    out = ai.assess(transcript, kind, e.get("city", ""), temp, budget_s=llm_budget)
     model = out.pop("model")
     final, signals = risk.apply_floor(transcript, out["risk"], out["signals"])
     reason = out["reason_en"]
@@ -178,21 +212,25 @@ def post_checkin(event, now=None):
                           for k in signals if k in REASON_FLOOR)
     reply = risk.ensure_safety_reply(final, out["reply_hi"], transcript, signals)
 
-    audio = voice.synthesize(reply)
+    audio = voice.synthesize(reply) if deadline - CLOCK() >= POLLY_MIN_S else None  # Polly last
     at = clock.iso(now)
     store.add_checkin(e["id"], at, {
         "kind": kind, "transcript": transcript, "risk": final, "signals": signals,
         "reasonEn": reason, "replyHi": reply, "tempC": temp,
     })
     print(json.dumps({"event": "checkin", "elder": e["id"], "risk": final, "model": model}))
-    if final == "red":
+    if final == "red" and _recently_alerted(e["id"], now):
+        print(json.dumps({"event": "red_alert_throttled", "elder": e["id"]}))
+    elif final == "red":
+        store.put_alert_marker(e["id"], at)
         alerts.publish(
             "Dhoop RED alert: %s (%s)" % (e.get("name", elder_id), e.get("city", "")),
             "%s may be in danger tonight.\nReason: %s\nThey said: %s\nSignals: %s\nTime: %s\nPlease call %s."
             % (e.get("name", elder_id), reason, transcript, ", ".join(signals), at,
                e.get("phone") or e.get("name", elder_id)))
     return 200, {"transcript": transcript, "risk": final, "signals": signals,
-                 "reasonEn": reason, "replyHi": reply, "audioB64": audio or ""}
+                 "reasonEn": reason, "replyHi": reply, "audioB64": audio or "",
+                 "transcriptSource": source}
 
 
 def get_family(family_id, now=None):
@@ -207,6 +245,12 @@ def get_family(family_id, now=None):
         if not rec and now.hour < NOON_HOUR:
             rec = store.get_coldnight(e["id"], clock.yesterday_str(now))
         last = store.latest_checkin(e["id"])
+        # only the current cold-night window counts: since 18:00 IST of the cold night's date
+        # (or since the record was created, if a demo created it earlier in the day)
+        if last:
+            start = min("%sT18:00:00+05:30" % rec["date"], rec.get("createdAt") or "9") if rec else None
+            if not start or last["at"] < start:
+                last = None
         elders.append({
             "id": e["id"], "name": e.get("name"), "city": e.get("city"), "phone": e.get("phone"),
             "tonightMinC": rec.get("minTempC") if rec else None,
@@ -217,7 +261,18 @@ def get_family(family_id, now=None):
     return 200, {"elders": elders}
 
 
+def _check_demo_token(event):
+    expected = os.environ.get("DEMO_TOKEN", "")
+    if not expected:
+        return  # open (default)
+    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+    given = headers.get("x-demo-token", "")
+    if not hmac.compare_digest(str(given).encode(), expected.encode()):
+        raise HttpError(403, "missing or wrong X-Demo-Token", "forbidden")
+
+
 def post_demo_trigger(event):
+    _check_demo_token(event)
     body = _json_body(event)
     job = body.get("job")
     if job == "coldNight":
@@ -228,7 +283,7 @@ def post_demo_trigger(event):
 
 
 # ------------------------------------------------------------------ router
-def route(method, path, query, event):
+def route(method, path, query, event, deadline=None):
     path = path.rstrip("/") or "/"
     parts = [p for p in path.split("/") if p]
     if method == "GET" and len(parts) == 2 and parts[0] == "elder":
@@ -238,7 +293,7 @@ def route(method, path, query, event):
     if method == "POST" and path == "/upload-url":
         return post_upload_url(event)
     if method == "POST" and path == "/checkin":
-        return post_checkin(event)
+        return post_checkin(event, deadline=deadline)
     if method == "POST" and path == "/demo/trigger":
         return post_demo_trigger(event)
     raise HttpError(404, "no such route", "not_found")
@@ -251,7 +306,12 @@ def handler(event, context=None):
         path = event.get("rawPath") or http.get("path") or event.get("path") or "/"
         if method == "OPTIONS":  # normally answered by the Function URL CORS config
             return {"statusCode": 204, "headers": {}, "body": ""}
-        status, body = route(method, path, event.get("queryStringParameters") or {}, event)
+        total = TOTAL_BUDGET_S
+        remaining_ms = getattr(context, "get_remaining_time_in_millis", None)
+        if callable(remaining_ms):  # real Lambda: never plan past the actual timeout
+            total = min(total, remaining_ms() / 1000.0 - 5)
+        status, body = route(method, path, event.get("queryStringParameters") or {}, event,
+                             deadline=CLOCK() + total)
         return _resp(status, body)
     except HttpError as e:
         return _resp(e.status, {"error": e.code, "message": e.message})

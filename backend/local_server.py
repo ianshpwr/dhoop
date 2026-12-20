@@ -24,7 +24,7 @@ from lib import alerts, store  # noqa: E402
 CORS = {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
-    "Access-Control-Allow-Headers": "content-type",
+    "Access-Control-Allow-Headers": "content-type,x-demo-token",
     "Access-Control-Max-Age": "86400",
 }
 

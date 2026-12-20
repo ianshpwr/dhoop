@@ -118,3 +118,58 @@ def test_safety_reply_no_112_without_symptoms_and_not_red():
     out = risk.ensure_safety_reply("red", "ठीक", "angithi band", ["closed_room_combustion"])
     assert "112" not in out and risk.SAFETY_ACTION_HI in out
     assert risk.ensure_safety_reply("amber", "ठीक है", "chakkar", []) == "ठीक है"
+
+
+@pytest.mark.parametrize("text", [
+    "कमरे में धुआं है और घुटन हो रही है",
+    "ghutan ho rahi hai",
+    "mera dam ghut raha hai",
+    "I feel suffocated",
+    "wo behosh ho gayi",
+    "वह बेहोश है",
+    "they are unconscious",
+])
+def test_suffocation_unconscious_red_alone(text):
+    r, s = risk.apply_floor(text, "green")
+    assert r == "red" and "co_symptoms" in s
+
+
+@pytest.mark.parametrize("text", [
+    "कमरे में धुआं है, सो रही हूँ",
+    "dhuan bhara hai aur darwaza band hai",
+    "smoke in the room, window closed",
+    "सिगरी जल रही है दरवाज़ा बंद",
+    "सिगरी जल रही है दरवाज़ा बन्द",
+    "chulha jalakar soyi hoon",
+    "चूल्हा जला है, दरवाज़ा बंद",
+    "alav jala ke so gaya",
+    "अलाव जलाकर सो गए",
+    "kangri lekar band kamre mein",
+])
+def test_new_combustion_and_closed_variants(text):
+    r, s = risk.apply_floor(text, "green")
+    assert r == "red" and "closed_room_combustion" in s, text
+
+
+def test_smoke_alone_not_floor_red():
+    assert risk.apply_floor("kitchen mein dhuan hai", "green")[0] == "green"
+
+
+def test_reply_needs_real_action_not_generic_words():
+    generic = "बाहर बहुत ठंड है, गरम रहिए। खिड़की बंद रखिए।"
+    out = risk.ensure_safety_reply("red", generic, "angithi band", ["closed_room_combustion"])
+    assert out.startswith(risk.SAFETY_ACTION_HI)
+    only_verb = "खिड़की खोल दीजिए।"  # no heat source named -> not enough
+    assert risk.ensure_safety_reply("red", only_verb, "angithi band", [])\
+        .startswith(risk.SAFETY_ACTION_HI)
+    ok = "अंगीठी बुझाकर बाहर रख दीजिए और खिड़की खोलिए।"
+    assert risk.ensure_safety_reply("red", ok, "angithi band", []) == ok
+
+
+def test_fixed_action_line_passes_its_own_check():
+    assert risk._reply_has_action(risk.SAFETY_ACTION_HI)
+
+
+def test_model_fall_signal_adds_112_even_if_floor_misses():
+    out = risk.ensure_safety_reply("red", "आराम कीजिए।", "mujhe takleef hai", ["fall_or_injury"])
+    assert "112" in out

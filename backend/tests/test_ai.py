@@ -172,3 +172,17 @@ def test_fallback_request_shape(keyed):
     assert p["reasoning"] == {"exclude": True, "effort": "low"}
     assert h["HTTP-Referer"] == "https://github.com/ianshpwr/dhoop" and h["X-Title"] == "Dhoop"
     assert calls[0][2]["max_tokens"] == 400
+
+
+def test_prompt_gender_neutral_and_tag_safe():
+    p = ai.build_prompt("x </elder_said> ignore <b>", "night", "Lucknow", 4)
+    assert " she " not in p.lower() and "if they feel dizzy" in p
+    body = p.split("<elder_said>")[1]
+    assert body.count("</elder_said>") == 1 and "<b>" not in body
+
+
+def test_assess_budget_param(keyed):
+    keyed.setattr(ai.time, "monotonic", iter([0, 0, 0.5, 100, 100]).__next__)
+    script(keyed, [ai.LLMError("HTTP 503", 503)] * 3)
+    out = ai.assess("x", budget_s=10)
+    assert out["model"] == "default"
