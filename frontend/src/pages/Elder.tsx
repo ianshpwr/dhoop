@@ -5,6 +5,11 @@ import { Recorder, submitCheckin } from '../lib/recorder'
 
 type SunState = 'idle' | 'listening' | 'thinking' | 'speaking'
 
+const DANGER_RE =
+  /(angithi|angeethi|अंगीठी|heater|हीटर|sigri|सिगड़ी|coal|koyla|कोयला)[\s\S]*(band|बंद|khidki|खिड़की)|(band|बंद|khidki|खिड़की)[\s\S]*(angithi|angeethi|अंगीठी|heater|हीटर|sigri|सिगड़ी|coal|koyla|कोयला)|chakkar|चक्कर|sir dard|सिर दर्द|saans|सांस|ghutan|घुटन|behosh|बेहोश/i
+const SAFETY_HI =
+  'अंगीठी या हीटर को अभी बुझा दीजिए या कमरे से बाहर रख दीजिए। खिड़की थोड़ी खोल दीजिए। चक्कर या सिर दर्द हो तो खुली हवा में जाइए और 112 पर फ़ोन कीजिए।'
+
 const CITY_HI: Record<string, string> = { lucknow: 'लखनऊ', amritsar: 'अमृतसर' }
 
 function Frost() {
@@ -91,8 +96,14 @@ export default function Elder() {
         setReply(r.replyHi)
         speak(r.replyHi, r.audioB64)
       } catch {
-        setNote('फिर से कोशिश कीजिए')
-        setState('idle')
+        if (transcript && DANGER_RE.test(transcript)) {
+          // server unreachable: still give the fixed safety advice
+          setReply(SAFETY_HI)
+          speak(SAFETY_HI, '')
+        } else {
+          setNote('फिर से कोशिश कीजिए')
+          setState('idle')
+        }
       }
     },
     [id, info, speak],

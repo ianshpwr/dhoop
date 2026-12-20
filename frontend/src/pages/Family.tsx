@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useParams, useSearchParams } from 'react-router-dom'
 import { demoTrigger, getFamily, type FamilyElder } from '../lib/api'
 
+// Placeholder numbers, used only when the API sends no phone for a known elder.
 const PHONES: Record<string, string> = { nani: '+910000000001', dadaji: '+910000000002' }
 
 type SunKind = 'bright' | 'foggy' | 'dark' | 'grey'
@@ -41,6 +42,8 @@ function MiniSun({ kind }: { kind: SunKind }) {
 
 export default function Family() {
   const { id = 'sharma' } = useParams()
+  const [qs] = useSearchParams()
+  const showDemo = qs.get('demo') === '1'
   const [elders, setElders] = useState<FamilyElder[] | null>(null)
   const [err, setErr] = useState(false)
   const [msg, setMsg] = useState('')
@@ -90,7 +93,7 @@ export default function Family() {
         {!elders && !err && <p className="text-center text-frost">Loading…</p>}
         {elders?.map((e) => {
           const kind = kindOf(e)
-          const phone = e.phone || PHONES[e.id] || '+910000000001'
+          const phone = e.phone || PHONES[e.id] || ''
           return (
             <article
               key={e.id}
@@ -114,17 +117,19 @@ export default function Family() {
               <p className="mt-1 text-[16px] text-cream">{e.last ? e.last.reasonEn : 'Waiting for the first check-in.'}</p>
               <p className="mt-1 text-[13px] text-frost">Last check-in: {e.last ? istTime(e.last.at) : 'none yet'}</p>
 
-              <a
-                href={`tel:${phone}`}
-                className="mt-4 flex min-h-[56px] items-center justify-center rounded-xl bg-sun text-night font-bold text-[18px] active:opacity-80"
-              >
-                Call {e.name} · फ़ोन करें
-              </a>
+              {phone && (
+                <a
+                  href={`tel:${phone}`}
+                  className="mt-4 flex min-h-[56px] items-center justify-center rounded-xl bg-sun text-night font-bold text-[18px] active:opacity-80"
+                >
+                  Call {e.name} · फ़ोन करें
+                </a>
+              )}
             </article>
           )
         })}
 
-        <section className="pt-6 text-center">
+        {showDemo && <section className="pt-6 text-center">
           <p className="text-[12px] uppercase tracking-wider text-[#9fb0cf]">Demo controls</p>
           <div className="mt-2 flex flex-wrap justify-center gap-2">
             <button
@@ -143,7 +148,7 @@ export default function Family() {
             </button>
           </div>
           {msg && <p className="mt-2 text-[13px] text-frost" aria-live="polite">{msg}</p>}
-        </section>
+        </section>}
 
         <footer className="pt-4 text-center text-[12px] text-[#9fb0cf]">
           <a className="underline" href="https://open-meteo.com/" target="_blank" rel="noreferrer">

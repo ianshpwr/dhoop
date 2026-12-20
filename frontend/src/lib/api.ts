@@ -19,6 +19,7 @@ export interface CheckinResult {
   reasonEn: string
   replyHi: string
   audioB64: string
+  transcriptSource?: string
 }
 
 export interface FamilyElder {
@@ -66,7 +67,8 @@ const mockLast: Record<string, FamilyElder['last']> = {
   nani: { risk: 'red', reasonEn: 'Brazier burning in a closed room overnight.', at: new Date().toISOString() },
   dadaji: { risk: 'green', reasonEn: 'Warm, has two blankets, window slightly open.', at: new Date(Date.now() - 3600e3).toISOString() },
 }
-const mockMode = (): 'night' | 'morning' => (new Date().getHours() < 11 ? 'morning' : 'night')
+const istHour = (): number => Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hour12: false }).format(new Date())) % 24
+const mockMode = (): 'night' | 'morning' => (istHour() < 12 ? 'morning' : 'night')
 
 // ---------------- endpoints ----------------
 export async function getElder(id: string, forceCold = false): Promise<ElderInfo> {
@@ -83,7 +85,7 @@ export async function getElder(id: string, forceCold = false): Promise<ElderInfo
       mode,
       questionHi:
         mode === 'morning'
-          ? 'सुप्रभात! क्या रात को आपको गर्मी मिली? ठीक से सो पाईं?'
+          ? 'सुप्रभात! रात कैसी गुज़री? क्या आपको ठंड लगी? अब तबीयत कैसी है?'
           : `आज रात ${e.min}° होगी। अंगीठी या हीटर कमरे में है? खिड़की थोड़ी खुली है? दो कंबल हैं?`,
     }
   }
@@ -109,6 +111,7 @@ function normCheckin(r: Record<string, unknown>): CheckinResult {
     reasonEn: s('reasonEn', 'reason_en'),
     replyHi: s('replyHi', 'reply_hi'),
     audioB64: String(r.audioB64 ?? ''),
+    transcriptSource: r.transcriptSource ? String(r.transcriptSource) : undefined,
   }
 }
 
@@ -116,7 +119,10 @@ export async function checkin(body: CheckinBody): Promise<CheckinResult> {
   if (MOCK) {
     await wait(1400)
     const t = (body.transcript || '').toLowerCase()
-    const red = /angithi|अंगीठी|sigri|heater|हीटर/.test(t)
+    const combustion = /angithi|angeethi|अंगीठी|sigri|सिगड़ी|koyla|कोयला|brazier|heater|हीटर|blower|ब्लोअर/.test(t)
+    const closed = /band|बंद|closed|khidki|खिड़की|raat bhar|रात भर|\bso\b/.test(t)
+    const symptoms = /chakkar|चक्कर|sir dard|सिर दर्द|ulti|उल्टी|saans|सांस|seene|सीने|behosh|ghutan|घुटन/.test(t)
+    const red = (combustion && closed) || symptoms
     return {
       transcript: body.transcript || '',
       risk: red ? 'red' : 'green',
@@ -164,10 +170,20 @@ export async function getFamily(id: string): Promise<FamilyInfo> {
   return { elders }
 }
 
+function demoToken(): string {
+  const q = new URLSearchParams(window.location.search).get('token')
+  return q || (import.meta.env.VITE_DEMO_TOKEN as string | undefined) || ''
+}
+
 export async function demoTrigger(job: 'coldNight' | 'missed', forceCold = true): Promise<{ ok: boolean; details: unknown }> {
   if (MOCK) {
     await wait(500)
     return { ok: true, details: { job, mock: true } }
   }
-  return http('/demo/trigger', { method: 'POST', body: JSON.stringify({ job, forceCold }) })
+  const token = demoToken()
+  return http('/demo/trigger', {
+    method: 'POST',
+    headers: token ? { 'X-Demo-Token': token } : {},
+    body: JSON.stringify({ job, forceCold }),
+  })
 }
