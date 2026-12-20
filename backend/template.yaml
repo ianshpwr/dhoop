@@ -1,0 +1,197 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Dhoop - Cold-Night Guardian (Lambda Function URL, DynamoDB, S3, SNS, Transcribe, Polly, EventBridge Scheduler)
+
+Parameters:
+  OpenRouterApiKey:
+    Type: String
+    NoEcho: true
+    Description: OpenRouter API key (LLM calls). Never committed to the repo.
+  ModelId:
+    Type: String
+    Default: google/gemma-4-31b-it:free
+    Description: Primary OpenRouter model
+  ModelFallbacks:
+    Type: String
+    Default: google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free
+    Description: Comma-separated fallback OpenRouter models, tried in order
+  AlertEmail:
+    Type: String
+    Default: monkeydturture@gmail.com
+    Description: Family email that receives alerts (confirm the SNS subscription mail!)
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 90
+    MemorySize: 256
+    CodeUri: src/
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref Table
+        BUCKET_NAME: !Ref Bucket
+        ALERT_TOPIC_ARN: !Ref AlertTopic
+        OPENROUTER_API_KEY: !Ref OpenRouterApiKey
+        MODEL_ID: !Ref ModelId
+        MODEL_FALLBACKS: !Ref ModelFallbacks
+
+Resources:
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: dhoop
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+
+  Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-audio
+            Status: Enabled
+            ExpirationInDays: 7
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: ['*']
+            AllowedMethods: [PUT]
+            AllowedHeaders: ['*']
+            MaxAge: 3000
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+
+  AlertSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  ApiFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: api.handler
+      Description: Dhoop API router (Function URL)
+      FunctionUrlConfig:
+        AuthType: NONE
+        # CORS lives ONLY here. Do not add CORS headers in code (duplicates break browsers).
+        Cors:
+          AllowOrigins: ['*']
+          AllowMethods: [GET, POST]
+          AllowHeaders: [content-type]
+          MaxAge: 86400
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - transcribe:StartTranscriptionJob
+                - transcribe:GetTranscriptionJob
+              Resource: '*'
+            - Effect: Allow
+              Action: polly:SynthesizeSpeech
+              Resource: '*'
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:PutObject
+                - s3:DeleteObject
+              Resource: !Sub '${Bucket.Arn}/*'
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !GetAtt Bucket.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource: !GetAtt Table.Arn
+            - Effect: Allow
+              Action: sns:Publish
+              Resource: !Ref AlertTopic
+
+  # Function URLs created after Oct 2025 also need lambda:InvokeFunction for public access.
+  ApiFnInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiFn
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+
+  ColdNightFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: jobs.cold_night_handler
+      Description: 19:00 IST - read forecasts, write COLDNIGHT records
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource: !GetAtt Table.Arn
+      Events:
+        Nightly:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(0 19 * * ? *)
+            ScheduleExpressionTimezone: Asia/Kolkata
+            Input: '{}'
+
+  MissedFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: jobs.missed_handler
+      Description: 10:00 IST - email family when no morning check-in after a cold night
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+                - dynamodb:Scan
+              Resource: !GetAtt Table.Arn
+            - Effect: Allow
+              Action: sns:Publish
+              Resource: !Ref AlertTopic
+      Events:
+        Morning:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(0 10 * * ? *)
+            ScheduleExpressionTimezone: Asia/Kolkata
+            Input: '{}'
+
+Outputs:
+  ApiUrl:
+    Description: Lambda Function URL (set as the frontend API base)
+    Value: !GetAtt ApiFnUrl.FunctionUrl
+  BucketName:
+    Value: !Ref Bucket
+  TopicArn:
+    Value: !Ref AlertTopic
+  TableName:
+    Value: !Ref Table
